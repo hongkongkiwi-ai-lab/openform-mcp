@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "openform-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "OPENFORM_URL": "https://forms.coachmax.training"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "openform-db",
+      "database_id": "082d6b3f-fbad-4524-a9bd-d725c015f863"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "UPLOADS",
+      "bucket_name": "openform-uploads"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}
