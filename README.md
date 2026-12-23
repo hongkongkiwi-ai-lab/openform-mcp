@@ -1,18 +1,26 @@
 # openform-mcp
 
-MCP server for [OpenForm](https://forms.coachmax.training) on Cloudflare Workers, exposing Streamable HTTP JSON-RPC 2.0 at `POST /mcp` with direct D1 (`openform-db`) and R2 (`openform-uploads`) bindings.
+MCP server for [OpenForm](https://forms.coachmax.training) running on Cloudflare Workers with direct D1 (`openform-db`) and R2 (`openform-uploads`) bindings, secured with **OAuth 2.1 + Cloudflare Access (OIDC)** via `@cloudflare/workers-oauth-provider`.
 
-## Endpoints
+## Endpoint
 
-- `GET /` or `GET /health` — Health & configuration check
-- `POST /mcp` — MCP JSON-RPC 2.0 endpoint (`Authorization: Bearer <MCP_API_KEY>`)
+- `POST /mcp` — Streamable HTTP JSON-RPC 2.0 (OAuth 2.1 Bearer token via Cloudflare Access, or optional static `MCP_API_KEY`)
+- `GET /.well-known/oauth-protected-resource/mcp` — RFC 9728 Protected Resource Metadata
+- `GET /.well-known/oauth-authorization-server` — RFC 8414 OAuth Authorization Server Metadata
+- `POST /register` — Dynamic Client Registration (RFC 7591)
+- `GET/POST /authorize` & `GET /callback` — Consent + Cloudflare Access OIDC login
+- `POST /token` — OAuth 2.1 Token Endpoint (PKCE)
+- `GET /health` — Health & configuration check
 
 ## Configuration
 
 | Variable / Secret | Description |
 | --- | --- |
-| `MCP_API_KEY` (secret) | Bearer token required on `POST /mcp` |
 | `OPENFORM_URL` (var) | Public OpenForm base URL (default: `https://forms.coachmax.training`) |
+| `ACCESS_TEAM_DOMAIN` (var) | Cloudflare Access team domain (e.g. `quiet-heart-ed97.cloudflareaccess.com`) |
+| `ACCESS_CLIENT_ID` (secret) | Cloudflare Access OIDC SaaS application client ID |
+| `ACCESS_CLIENT_SECRET` (secret) | Cloudflare Access OIDC SaaS application client secret |
+| `MCP_API_KEY` (optional secret) | Optional static Bearer token fallback for headless scripts |
 | `DEFAULT_USER_ID` (optional var) | Owner `users.id` used when creating forms (defaults to first user in D1) |
 
 ## Tools
@@ -37,5 +45,4 @@ npm install
 npm run typecheck
 npm test
 npx wrangler deploy
-npx wrangler secret put MCP_API_KEY
 ```

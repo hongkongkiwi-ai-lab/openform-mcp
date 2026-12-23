@@ -1,3 +1,5 @@
+import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
+
 export type Json =
   | string
   | number
@@ -72,11 +74,23 @@ export interface FormResponse {
   submitted_at: string;
 }
 
+export interface AuthUserProps {
+  sub?: string;
+  email: string;
+  name?: string;
+  authType: 'cloudflare_access_oidc' | 'api_key';
+}
+
 export interface Env {
   DB: D1Database;
   UPLOADS: R2Bucket;
+  OAUTH_KV: KVNamespace;
+  OAUTH_PROVIDER: OAuthHelpers;
   OPENFORM_URL?: string;
+  ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_CLIENT_ID?: string;
+  ACCESS_CLIENT_SECRET?: string;
+  COOKIE_ENCRYPTION_KEY?: string;
   MCP_API_KEY?: string;
-  ALLOW_UNAUTHENTICATED?: string;
   DEFAULT_USER_ID?: string;
 }

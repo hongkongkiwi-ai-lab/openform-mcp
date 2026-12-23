@@ -3,11 +3,19 @@
   "name": "openform-mcp",
   "main": "src/index.ts",
   "compatibility_date": "2025-12-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": true,
   "preview_urls": false,
   "vars": {
-    "OPENFORM_URL": "https://forms.coachmax.training"
+    "OPENFORM_URL": "https://forms.coachmax.training",
+    "ACCESS_TEAM_DOMAIN": "quiet-heart-ed97.cloudflareaccess.com"
   },
+  "kv_namespaces": [
+    {
+      "binding": "OAUTH_KV",
+      "id": "f9faa8ee29834817bee4f822f3cfe4dc"
+    }
+  ],
   "d1_databases": [
     {
       "binding": "DB",
