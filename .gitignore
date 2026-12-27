@@ -1,4 +1,6 @@
 /target
+worker/target
+worker/build
 Cargo.lock
 .env
 .env.*

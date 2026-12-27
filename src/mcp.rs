@@ -383,6 +383,7 @@ async fn require_form(ctx: &AppContext, args: &Map<String, Value>) -> Result<For
 }
 
 async fn compute_stats(ctx: &AppContext) -> Result<Value, String> {
+    #[cfg(feature = "native")]
     let (status_rows, total_resp_rows, forms, file_list) = tokio::try_join!(
         ctx.db
             .query("SELECT status, COUNT(*) AS count FROM forms GROUP BY status", &[]),
@@ -391,6 +392,17 @@ async fn compute_stats(ctx: &AppContext) -> Result<Value, String> {
         list_forms(ctx.db.as_ref(), None, None),
         ctx.uploads.list(None, 1000, None),
     )?;
+    #[cfg(not(feature = "native"))]
+    let (status_rows, total_resp_rows, forms, file_list) = (
+        ctx.db
+            .query("SELECT status, COUNT(*) AS count FROM forms GROUP BY status", &[])
+            .await?,
+        ctx.db
+            .query("SELECT COUNT(*) AS count FROM responses", &[])
+            .await?,
+        list_forms(ctx.db.as_ref(), None, None).await?,
+        ctx.uploads.list(None, 1000, None).await?,
+    );
 
     let mut by_status: HashMap<String, u64> = HashMap::from([
         ("draft".to_string(), 0),

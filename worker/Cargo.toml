@@ -1,0 +1,24 @@
+[package]
+name = "openform-mcp-worker"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-WASM Cloudflare Worker exposing the OpenForm MCP server over stateless Streamable HTTP"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+async-trait = "0.1"
+futures = "0.3"
+openform-mcp = { path = "..", default-features = false, features = ["wasm"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+worker = "0.9"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
