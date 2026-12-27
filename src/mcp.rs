@@ -384,10 +384,11 @@ async fn require_form(ctx: &AppContext, args: &Map<String, Value>) -> Result<For
 
 async fn compute_stats(ctx: &AppContext) -> Result<Value, String> {
     let (status_rows, total_resp_rows, forms, file_list) = tokio::try_join!(
-        ctx.db
-            .query("SELECT status, COUNT(*) AS count FROM forms GROUP BY status", &[]),
-        ctx.db
-            .query("SELECT COUNT(*) AS count FROM responses", &[]),
+        ctx.db.query(
+            "SELECT status, COUNT(*) AS count FROM forms GROUP BY status",
+            &[]
+        ),
+        ctx.db.query("SELECT COUNT(*) AS count FROM responses", &[]),
         list_forms(ctx.db.as_ref(), None, None),
         ctx.uploads.list(None, 1000, None),
     )?;
@@ -422,9 +423,7 @@ async fn compute_stats(ctx: &AppContext) -> Result<Value, String> {
     let counts = get_response_counts(ctx.db.as_ref(), &top_ids).await?;
     let recent_forms: Vec<Value> = top
         .iter()
-        .map(|f| {
-            format_form_summary_row(f, *counts.get(&f.id).unwrap_or(&0), &ctx.openform_url)
-        })
+        .map(|f| format_form_summary_row(f, *counts.get(&f.id).unwrap_or(&0), &ctx.openform_url))
         .collect();
 
     Ok(json!({
@@ -478,7 +477,8 @@ pub async fn call_tool(
 
         "get_form" => {
             let form = require_form(ctx, args).await?;
-            let counts = get_response_counts(ctx.db.as_ref(), std::slice::from_ref(&form.id)).await?;
+            let counts =
+                get_response_counts(ctx.db.as_ref(), std::slice::from_ref(&form.id)).await?;
             Ok(format_full_form(
                 &form,
                 *counts.get(&form.id).unwrap_or(&0),
@@ -538,8 +538,8 @@ pub async fn call_tool(
             let mut updates = UpdateFormParams::default();
 
             if args.contains_key("title") {
-                let t = as_str(args.get("title"))
-                    .ok_or_else(|| "title cannot be empty".to_string())?;
+                let t =
+                    as_str(args.get("title")).ok_or_else(|| "title cannot be empty".to_string())?;
                 updates.title = Some(t.to_string());
             }
             if let Some(desc_val) = args.get("description") {
@@ -665,7 +665,9 @@ pub async fn call_tool(
                 .questions
                 .iter()
                 .position(|q| q.id == qid)
-                .ok_or_else(|| format!("Question \"{qid}\" not found on form \"{}\"", existing.id))?;
+                .ok_or_else(|| {
+                    format!("Question \"{qid}\" not found on form \"{}\"", existing.id)
+                })?;
 
             let mut merged = serde_json::to_value(&existing.questions[idx])
                 .ok()
@@ -949,10 +951,7 @@ pub async fn call_tool(
                 .collect();
 
             if !missing.is_empty() {
-                return Err(format!(
-                    "Missing required answers: {}",
-                    missing.join(", ")
-                ));
+                return Err(format!("Missing required answers: {}", missing.join(", ")));
             }
 
             let saved = insert_response(ctx.db.as_ref(), &form.id, normalized).await?;
@@ -1156,7 +1155,8 @@ async fn handle_single(ctx: &AppContext, req: &Value) -> Option<Value> {
                 .unwrap_or_default();
             match call_tool(ctx, tool_name, &tool_args).await {
                 Ok(data) => {
-                    let text = serde_json::to_string_pretty(&data).unwrap_or_else(|_| "null".into());
+                    let text =
+                        serde_json::to_string_pretty(&data).unwrap_or_else(|_| "null".into());
                     Ok(json!({
                         "content": [{ "type": "text", "text": text }],
                         "isError": false,
