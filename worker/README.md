@@ -28,12 +28,12 @@ cd worker
 ./build.sh
 ```
 
-Configure required Cloudflare secrets (and optional MCP auth key):
+Configure required Cloudflare secrets (including the MCP auth key):
 
 ```bash
 npx wrangler secret put CLOUDFLARE_ACCOUNT_ID
 npx wrangler secret put CLOUDFLARE_API_TOKEN
-# Optional: protect /mcp with Bearer token or X-API-Key
+# Protect /mcp with Bearer token or X-API-Key
 npx wrangler secret put MCP_API_KEY
 ```
 

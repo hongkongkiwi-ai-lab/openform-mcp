@@ -141,6 +141,7 @@ jobs:
           generate_release_notes: true
 
   docker:
+    if: false # Container builds require explicit project approval.
     name: Publish GHCR Image
     needs: release
     runs-on: ubuntu-latest

@@ -105,7 +105,7 @@ MCP_API_KEY="<secret>" openform-mcp --host 0.0.0.0 --port 8080 http
 
 ### Cloudflare Worker
 
-Deploy `worker/` with `cd worker && npx wrangler deploy` after setting `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and optional `MCP_API_KEY`. Connect MCP clients to `https://<worker-name>.<account>.workers.dev/mcp`.
+Deploy `worker/` with `cd worker && npx wrangler deploy` after setting `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `MCP_API_KEY`. Connect MCP clients to `https://<worker-name>.<account>.workers.dev/mcp`.
 
 ## Tools (19)
 

@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+#[cfg(feature = "native")]
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 use percent_encoding::percent_decode_str;
 use serde_json::{json, Map, Value};
@@ -65,15 +67,41 @@ fn question_schema() -> Value {
 
 pub fn tool_definitions() -> Value {
     let q_schema = question_schema();
+    let ro = json!({
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+    });
+    let create = json!({
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+    });
+    let update = json!({
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+    });
+    let destructive = json!({
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+    });
     json!([
         {
             "name": "get_stats",
             "description": "Get workspace-wide OpenForm statistics: form counts by status, total responses, uploaded file count, and recent forms.",
+            "annotations": ro,
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "list_forms",
             "description": "List all forms with response counts and public URLs. Supports filtering by status and search query.",
+            "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -85,6 +113,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "get_form",
             "description": "Get full details of a form (including all questions, theme, status, response count, and public URL) by id or slug.",
+            "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -96,6 +125,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "create_form",
             "description": "Create a new form with optional questions, theme, slug, and status.",
+            "annotations": create,
             "inputSchema": {
                 "type": "object",
                 "required": ["title"],
@@ -113,6 +143,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "update_form",
             "description": "Update an existing form metadata and/or replace its questions array. Identify the form by id or slug.",
+            "annotations": update,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -131,6 +162,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "set_form_status",
             "description": "Publish, unpublish (draft), or close a form.",
+            "annotations": update,
             "inputSchema": {
                 "type": "object",
                 "required": ["status"],
@@ -144,6 +176,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "add_question",
             "description": "Add a single question to an existing form at the end or at a specific 0-based index.",
+            "annotations": create,
             "inputSchema": {
                 "type": "object",
                 "required": ["question"],
@@ -158,6 +191,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "update_question",
             "description": "Update fields of a single question inside a form by question_id.",
+            "annotations": update,
             "inputSchema": {
                 "type": "object",
                 "required": ["question_id"],
@@ -181,6 +215,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "delete_question",
             "description": "Remove a question from a form by question_id.",
+            "annotations": destructive,
             "inputSchema": {
                 "type": "object",
                 "required": ["question_id"],
@@ -194,6 +229,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "duplicate_form",
             "description": "Clone an existing form into a new draft form with fresh question IDs and a unique slug.",
+            "annotations": create,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -207,6 +243,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "delete_form",
             "description": "Permanently delete a form and all of its responses (and optionally its R2 uploads).",
+            "annotations": destructive,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -219,6 +256,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "list_responses",
             "description": "List submitted responses for a form with pagination, optional date filters, and resolved question labels.",
+            "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -235,6 +273,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "get_response",
             "description": "Get a single response by id, with resolved question titles.",
+            "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -246,6 +285,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "get_form_summary",
             "description": "Get aggregated analytics for a form: response counts, answer rates, option counts, and numeric averages.",
+            "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -257,6 +297,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "export_responses_csv",
             "description": "Export all responses for a form as CSV text with question titles as headers.",
+            "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -268,6 +309,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "submit_response",
             "description": "Submit a response to a published form. Keys in answers must match question IDs (or exact question titles).",
+            "annotations": create,
             "inputSchema": {
                 "type": "object",
                 "required": ["answers"],
@@ -281,6 +323,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "delete_response",
             "description": "Delete a single response by id.",
+            "annotations": destructive,
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -292,6 +335,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "list_files",
             "description": "List uploaded files stored in R2 (openform-uploads), optionally filtered by form_id or prefix.",
+            "annotations": ro,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -305,6 +349,7 @@ pub fn tool_definitions() -> Value {
         {
             "name": "delete_file",
             "description": "Delete an uploaded file from R2 by object key.",
+            "annotations": destructive,
             "inputSchema": {
                 "type": "object",
                 "required": ["key"],
@@ -1287,4 +1332,98 @@ pub async fn handle_json_rpc(ctx: &AppContext, raw: &str) -> Option<String> {
     }
 
     handle_single(ctx, &parsed).await.map(|v| v.to_string())
+}
+
+/// Maximum size in bytes for a single newline-delimited stdio JSON-RPC request frame (2 MiB).
+pub const MAX_STDIO_LINE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Serve newline-delimited JSON-RPC over an async reader/writer pair with a bounded line cap.
+#[cfg(feature = "native")]
+pub async fn serve_stdio<R, W>(ctx: &AppContext, reader: R, mut writer: W) -> Result<(), String>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut reader = BufReader::new(reader);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let n = AsyncReadExt::take(&mut reader, (MAX_STDIO_LINE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut buf)
+            .await
+            .map_err(|e| format!("stdio read error: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        if buf.len() > MAX_STDIO_LINE_BYTES {
+            let err = json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": {
+                    "code": -32600,
+                    "message": format!("Request line too large (max {MAX_STDIO_LINE_BYTES} bytes)"),
+                }
+            })
+            .to_string();
+            writer
+                .write_all(err.as_bytes())
+                .await
+                .map_err(|e| format!("stdio write error: {e}"))?;
+            writer
+                .write_all(b"\n")
+                .await
+                .map_err(|e| format!("stdio write error: {e}"))?;
+            writer
+                .flush()
+                .await
+                .map_err(|e| format!("stdio flush error: {e}"))?;
+            break;
+        }
+        let line = match std::str::from_utf8(&buf) {
+            Ok(s) => s,
+            Err(e) => {
+                let err = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": {
+                        "code": -32700,
+                        "message": format!("Parse error: invalid UTF-8: {e}"),
+                    }
+                })
+                .to_string();
+                writer
+                    .write_all(err.as_bytes())
+                    .await
+                    .map_err(|e| format!("stdio write error: {e}"))?;
+                writer
+                    .write_all(b"\n")
+                    .await
+                    .map_err(|e| format!("stdio write error: {e}"))?;
+                writer
+                    .flush()
+                    .await
+                    .map_err(|e| format!("stdio flush error: {e}"))?;
+                continue;
+            }
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(response) = handle_json_rpc(ctx, trimmed).await {
+            writer
+                .write_all(response.as_bytes())
+                .await
+                .map_err(|e| format!("stdio write error: {e}"))?;
+            writer
+                .write_all(b"\n")
+                .await
+                .map_err(|e| format!("stdio write error: {e}"))?;
+            writer
+                .flush()
+                .await
+                .map_err(|e| format!("stdio flush error: {e}"))?;
+        }
+    }
+    Ok(())
 }

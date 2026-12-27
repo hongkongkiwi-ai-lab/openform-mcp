@@ -166,10 +166,13 @@ fn cors(mut response: Response) -> Result<Response> {
     headers.set("Access-Control-Allow-Origin", "*")?;
     headers.set(
         "Access-Control-Allow-Headers",
-        "Content-Type, Authorization, X-API-Key, Mcp-Session-Id",
+        "Content-Type, Authorization, X-API-Key, Mcp-Session-Id, MCP-Protocol-Version",
     )?;
     headers.set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")?;
-    headers.set("Access-Control-Expose-Headers", "Mcp-Session-Id")?;
+    headers.set(
+        "Access-Control-Expose-Headers",
+        "Mcp-Session-Id, MCP-Protocol-Version",
+    )?;
     Ok(response)
 }
 
@@ -197,7 +200,7 @@ fn authorized(req: &Request, env: &Env) -> bool {
         .into_iter()
         .find_map(|key| env_var(env, key));
     let Some(expected) = expected else {
-        return true;
+        return false;
     };
 
     let bearer = req
@@ -205,7 +208,13 @@ fn authorized(req: &Request, env: &Env) -> bool {
         .get("Authorization")
         .ok()
         .flatten()
-        .and_then(|v| v.strip_prefix("Bearer ").map(str::to_string));
+        .and_then(|v| {
+            v.split_once(' ').and_then(|(scheme, key)| {
+                scheme
+                    .eq_ignore_ascii_case("Bearer")
+                    .then(|| key.trim().to_owned())
+            })
+        });
     let api_key = req.headers().get("X-API-Key").ok().flatten();
 
     bearer.is_some_and(|v| constant_time_eq(v.as_bytes(), expected.as_bytes()))
