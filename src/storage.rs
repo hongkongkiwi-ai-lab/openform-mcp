@@ -28,21 +28,15 @@ pub fn encode_r2_object_key(key: &str) -> String {
 }
 
 pub fn build_http_client(upstream_proxy_url: Option<&str>) -> Result<Client, String> {
-    let mut builder = Client::builder().user_agent(concat!(
-        "openform-mcp/",
-        env!("CARGO_PKG_VERSION")
-    ));
-    if let Some(proxy_url) = upstream_proxy_url
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let proxy = reqwest::Proxy::all(proxy_url)
-            .map_err(|e| format!("Invalid --upstream-proxy-url '{proxy_url}': {e}"))?;
-        builder = builder.proxy(proxy);
-    }
-    builder
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {e}"))
+    let config = crate::proxy::ResolvedProxyConfig {
+        proxy_url: upstream_proxy_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+        no_proxy: None,
+        warnings: Vec::new(),
+    };
+    crate::proxy::build_http_client_with_proxy(&config)
 }
 
 #[async_trait]

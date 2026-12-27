@@ -316,7 +316,7 @@ pub fn tool_definitions() -> Value {
     ])
 }
 
-fn as_str<'a>(v: Option<&'a Value>) -> Option<&'a str> {
+fn as_str(v: Option<&Value>) -> Option<&str> {
     v.and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
