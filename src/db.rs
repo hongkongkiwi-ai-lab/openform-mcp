@@ -125,7 +125,10 @@ pub fn validate_question(raw: &Value, index: Option<usize>) -> Result<QuestionCo
         .map(String::from)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
-    let required = obj.get("required").and_then(Value::as_bool).unwrap_or(false);
+    let required = obj
+        .get("required")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     let description = obj
         .get("description")
@@ -220,8 +223,7 @@ fn row_u64(row: &Map<String, Value>, key: &str) -> u64 {
 
 pub fn parse_form_row(row: &Map<String, Value>) -> Form {
     let questions_str = row_str(row, "questions");
-    let questions: Vec<QuestionConfig> =
-        serde_json::from_str(&questions_str).unwrap_or_default();
+    let questions: Vec<QuestionConfig> = serde_json::from_str(&questions_str).unwrap_or_default();
     Form {
         id: row_str(row, "id"),
         user_id: row_str(row, "user_id"),
@@ -587,10 +589,7 @@ pub async fn list_responses(
 
     let count_sql = format!("SELECT COUNT(*) AS count FROM responses WHERE {where_clause}");
     let count_rows = db.query(&count_sql, &params).await?;
-    let total = count_rows
-        .first()
-        .map(|r| row_u64(r, "count"))
-        .unwrap_or(0);
+    let total = count_rows.first().map(|r| row_u64(r, "count")).unwrap_or(0);
 
     let limit = opts.limit.unwrap_or(100).clamp(1, 1000) as i64;
     let offset = opts.offset.unwrap_or(0) as i64;
@@ -627,8 +626,8 @@ pub async fn insert_response(
 ) -> Result<FormResponse, String> {
     let id = Uuid::new_v4().to_string();
     let now = now_iso();
-    let answers_json = serde_json::to_string(&answers)
-        .map_err(|e| format!("Failed to serialize answers: {e}"))?;
+    let answers_json =
+        serde_json::to_string(&answers).map_err(|e| format!("Failed to serialize answers: {e}"))?;
     db.execute(
         "INSERT INTO responses (id, form_id, answers, submitted_at) VALUES (?, ?, ?, ?)",
         &[
@@ -647,10 +646,7 @@ pub async fn insert_response(
     })
 }
 
-pub async fn delete_response_record(
-    db: &dyn Database,
-    response_id: &str,
-) -> Result<bool, String> {
+pub async fn delete_response_record(db: &dyn Database, response_id: &str) -> Result<bool, String> {
     let changes = db
         .execute(
             "DELETE FROM responses WHERE id = ?",
@@ -661,11 +657,8 @@ pub async fn delete_response_record(
 }
 
 pub fn resolve_response_labels(form: &Form, response: &FormResponse) -> Value {
-    let by_id: HashMap<&str, &QuestionConfig> = form
-        .questions
-        .iter()
-        .map(|q| (q.id.as_str(), q))
-        .collect();
+    let by_id: HashMap<&str, &QuestionConfig> =
+        form.questions.iter().map(|q| (q.id.as_str(), q)).collect();
     let mut labeled = Map::new();
     for (key, value) in &response.answers {
         let label = by_id
@@ -777,10 +770,7 @@ pub fn build_form_summary(form: &Form, responses: &[FormResponse]) -> Value {
             if !numeric_values.is_empty() {
                 let sum: f64 = numeric_values.iter().sum();
                 let avg = ((sum / numeric_values.len() as f64) * 100.0).round() / 100.0;
-                let min = numeric_values
-                    .iter()
-                    .copied()
-                    .fold(f64::INFINITY, f64::min);
+                let min = numeric_values.iter().copied().fold(f64::INFINITY, f64::min);
                 let max = numeric_values
                     .iter()
                     .copied()
@@ -854,7 +844,9 @@ pub fn build_responses_csv(form: &Form, responses: &[FormResponse]) -> String {
     for r in responses {
         let mut cells: Vec<String> = Vec::with_capacity(2 + form.questions.len());
         cells.push(escape_csv_cell(Some(&Value::String(r.id.clone()))));
-        cells.push(escape_csv_cell(Some(&Value::String(r.submitted_at.clone()))));
+        cells.push(escape_csv_cell(Some(&Value::String(
+            r.submitted_at.clone(),
+        ))));
         for q in &form.questions {
             cells.push(escape_csv_cell(r.answers.get(&q.id)));
         }

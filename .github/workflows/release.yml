@@ -75,7 +75,7 @@ jobs:
           key: release-${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }} --bin openform-mcp
+        run: cargo build --release --target ${{ matrix.target }} --bin openform-mcp
 
       - name: Smoke test native binary
         if: matrix.native
