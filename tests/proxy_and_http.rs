@@ -120,7 +120,10 @@ fn socks_proxy_and_case_insensitive_env_precedence() {
     let socks_only = resolve_proxy_config(
         None,
         None,
-        vec![("socks_proxy", "socks5h://127.0.0.1:1080"), ("No_Proxy", ".local")],
+        vec![
+            ("socks_proxy", "socks5h://127.0.0.1:1080"),
+            ("No_Proxy", ".local"),
+        ],
     );
     assert_eq!(
         socks_only.proxy_url.as_deref(),
@@ -131,7 +134,10 @@ fn socks_proxy_and_case_insensitive_env_precedence() {
 
     // Ensure reqwest client builds cleanly with socks5h proxy
     let client = build_http_client_with_proxy(&socks_only);
-    assert!(client.is_ok(), "expected socks5h client build to succeed: {client:?}");
+    assert!(
+        client.is_ok(),
+        "expected socks5h client build to succeed: {client:?}"
+    );
 
     // Precedence: MCP_PROXY > HTTPS_PROXY > HTTP_PROXY > ALL_PROXY > SOCKS_PROXY
     let precedence = resolve_proxy_config(
@@ -163,7 +169,10 @@ async fn local_http_proxy_routing_and_no_proxy_bypass() {
             let mut buf = [0u8; 2048];
             let n = socket.read(&mut buf).await.unwrap_or(0);
             let req = String::from_utf8_lossy(&buf[..n]).to_string();
-            let body = format!("via-proxy:{first_line}", first_line = req.lines().next().unwrap_or(""));
+            let body = format!(
+                "via-proxy:{first_line}",
+                first_line = req.lines().next().unwrap_or("")
+            );
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),

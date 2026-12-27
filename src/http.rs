@@ -149,10 +149,7 @@ pub async fn serve_http(
     let listener = TcpListener::bind(&addr)
         .await
         .map_err(|e| format!("Failed to bind HTTP server on {addr}: {e}"))?;
-    let local_addr = listener
-        .local_addr()
-        .map(|a| a.to_string())
-        .unwrap_or(addr);
+    let local_addr = listener.local_addr().map(|a| a.to_string()).unwrap_or(addr);
     let auth_status = if api_key
         .as_deref()
         .map(str::trim)

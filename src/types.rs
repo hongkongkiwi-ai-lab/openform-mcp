@@ -20,12 +20,7 @@ pub const QUESTION_TYPES: &[&str] = &[
 pub const FORM_STATUSES: &[&str] = &["draft", "published", "closed"];
 
 pub const THEME_PRESETS: &[&str] = &[
-    "midnight",
-    "ocean",
-    "sunset",
-    "forest",
-    "lavender",
-    "minimal",
+    "midnight", "ocean", "sunset", "forest", "lavender", "minimal",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

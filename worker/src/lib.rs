@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use openform_mcp::mcp::{handle_json_rpc, AppContext, SERVER_NAME, SERVER_VERSION};
-use openform_mcp::storage::{D1Database, Database, HttpBackend, HttpResponse, NoopUploads, R2Uploads, Uploads};
+use openform_mcp::storage::{
+    D1Database, Database, HttpBackend, HttpResponse, NoopUploads, R2Uploads, Uploads,
+};
 use serde_json::{json, Map, Value};
 use worker::{Context, Env, Fetch, Headers, Method, Request, RequestInit, Response, Result};
 
@@ -60,7 +62,10 @@ impl WorkerHttpBackend {
 
         let request_headers = Headers::new();
         request_headers
-            .set("User-Agent", &format!("{SERVER_NAME}-worker/{SERVER_VERSION}"))
+            .set(
+                "User-Agent",
+                &format!("{SERVER_NAME}-worker/{SERVER_VERSION}"),
+            )
             .map_err(|e| format!("Failed to set User-Agent header: {e}"))?;
         for (name, value) in headers {
             request_headers
@@ -69,7 +74,8 @@ impl WorkerHttpBackend {
         }
 
         let mut init = RequestInit::new();
-        init.with_method(worker_method).with_headers(request_headers);
+        init.with_method(worker_method)
+            .with_headers(request_headers);
         if let Some(payload) = body {
             init.with_body(Some(wasm_bindgen::JsValue::from_str(&payload)));
         }
@@ -140,10 +146,7 @@ fn build_app_context(env: &Env) -> AppContext {
                 api_token.clone(),
             )),
             Arc::new(R2Uploads::with_backend(
-                backend,
-                account_id,
-                r2_bucket,
-                api_token,
+                backend, account_id, r2_bucket, api_token,
             )),
         ),
         _ => (
@@ -305,7 +308,10 @@ async fn main(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     }
 
     if req.method() != Method::Post {
-        return cors(Response::error("Use POST /mcp with a JSON-RPC 2.0 body", 405)?);
+        return cors(Response::error(
+            "Use POST /mcp with a JSON-RPC 2.0 body",
+            405,
+        )?);
     }
 
     let body = req.text().await?;

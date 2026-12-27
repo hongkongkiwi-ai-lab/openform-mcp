@@ -151,12 +151,7 @@ pub struct D1Database {
 
 impl D1Database {
     #[cfg(feature = "native")]
-    pub fn new(
-        client: Client,
-        account_id: String,
-        database_id: String,
-        api_token: String,
-    ) -> Self {
+    pub fn new(client: Client, account_id: String, database_id: String, api_token: String) -> Self {
         Self::with_backend(
             Arc::new(ReqwestBackend::new(client)),
             account_id,
@@ -602,8 +597,12 @@ impl SqliteDatabase {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create SQLite parent directory: {e}"))?;
         }
-        let conn = Connection::open(path)
-            .map_err(|e| format!("Failed to open SQLite database at '{}': {e}", path.display()))?;
+        let conn = Connection::open(path).map_err(|e| {
+            format!(
+                "Failed to open SQLite database at '{}': {e}",
+                path.display()
+            )
+        })?;
         Self::init(conn)
     }
 
@@ -724,7 +723,9 @@ impl LocalUploads {
     fn safe_join(&self, key: &str) -> Result<PathBuf, String> {
         let rel = Path::new(key);
         if rel.is_absolute() {
-            return Err(format!("Invalid object key '{key}': absolute path not allowed"));
+            return Err(format!(
+                "Invalid object key '{key}': absolute path not allowed"
+            ));
         }
         for comp in rel.components() {
             match comp {

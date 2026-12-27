@@ -220,8 +220,8 @@ async fn run_stdio(ctx: &AppContext) {
 }
 
 async fn run_cli_call(ctx: &AppContext, tool: &str, raw_args: &str) -> Result<(), String> {
-    let parsed_args: Value = serde_json::from_str(raw_args)
-        .map_err(|e| format!("Invalid --args JSON: {e}"))?;
+    let parsed_args: Value =
+        serde_json::from_str(raw_args).map_err(|e| format!("Invalid --args JSON: {e}"))?;
     if !parsed_args.is_object() {
         return Err("--args must be a JSON object".to_string());
     }
@@ -237,8 +237,8 @@ async fn run_cli_call(ctx: &AppContext, tool: &str, raw_args: &str) -> Result<()
     let resp_str = handle_json_rpc(ctx, &req.to_string())
         .await
         .ok_or_else(|| "No response returned from tool invocation".to_string())?;
-    let resp: Value = serde_json::from_str(&resp_str)
-        .map_err(|e| format!("Invalid JSON-RPC response: {e}"))?;
+    let resp: Value =
+        serde_json::from_str(&resp_str).map_err(|e| format!("Invalid JSON-RPC response: {e}"))?;
 
     if let Some(err) = resp.get("error") {
         return Err(err.to_string());
@@ -269,8 +269,8 @@ async fn main() {
         for warning in &proxy_config.warnings {
             eprintln!("{warning}");
         }
-        let pretty = serde_json::to_string_pretty(&tool_definitions())
-            .expect("serialize tool definitions");
+        let pretty =
+            serde_json::to_string_pretty(&tool_definitions()).expect("serialize tool definitions");
         println!("{pretty}");
         return;
     }
