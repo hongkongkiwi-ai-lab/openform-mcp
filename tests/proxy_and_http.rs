@@ -400,3 +400,131 @@ async fn streamable_http_health_mcp_and_auth() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn non_loopback_bind_requires_api_key_or_explicit_opt_in() {
+    use openform_mcp::http::{serve_http, validate_bind_auth};
+
+    // Loopback binds allowed without API key
+    assert!(validate_bind_auth("127.0.0.1", None, false).is_ok());
+    assert!(validate_bind_auth("localhost", None, false).is_ok());
+    assert!(validate_bind_auth("::1", None, false).is_ok());
+
+    // Non-loopback binds rejected without API key unless explicitly opted in
+    assert!(validate_bind_auth("0.0.0.0", None, false).is_err());
+    assert!(validate_bind_auth("0.0.0.0", Some("   "), false).is_err());
+    assert!(validate_bind_auth("::", None, false).is_err());
+    assert!(validate_bind_auth("192.168.1.10", None, false).is_err());
+
+    // Allowed with API key or explicit opt-in
+    assert!(validate_bind_auth("0.0.0.0", Some("strong-key"), false).is_ok());
+    assert!(validate_bind_auth("0.0.0.0", None, true).is_ok());
+
+    // serve_http refuses before binding
+    let (ctx, _dir) = make_ctx();
+    let err = serve_http(ctx, "0.0.0.0", 0, None, false)
+        .await
+        .expect_err("non-loopback bind without API key must fail");
+    assert!(
+        err.contains("Refusing to bind unauthenticated HTTP server"),
+        "unexpected error: {err}"
+    );
+}
+
+#[tokio::test]
+async fn http_enforces_origin_host_and_body_size_limits() {
+    use openform_mcp::http::{build_router_with_config, HttpSecurityConfig, MAX_HTTP_BODY_BYTES};
+
+    let (ctx, _dir) = make_ctx();
+    let config = HttpSecurityConfig {
+        allowed_origins: vec!["https://trusted.example.com".to_string()],
+        allow_any_origin: false,
+        allowed_hosts: vec!["mcp.internal".to_string()],
+        enforce_loopback_host: true,
+    };
+    let app = build_router_with_config(ctx, None, config);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base = format!("http://{addr}");
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+
+    // 1. Absent Origin + loopback Host -> 200
+    let ok_no_origin = client
+        .post(format!("{base}/mcp"))
+        .json(&ping)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_no_origin.status(), 200);
+
+    // 2. Loopback Origin -> 200
+    for origin in [
+        "http://localhost:3000",
+        "http://127.0.0.1:8080",
+        "http://[::1]:5173",
+        "https://trusted.example.com",
+    ] {
+        let resp = client
+            .post(format!("{base}/mcp"))
+            .header("Origin", origin)
+            .json(&ping)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "origin {origin} should be allowed");
+    }
+
+    // 3. Foreign/malicious Origin -> 403 Forbidden
+    for bad_origin in [
+        "https://evil.example.com",
+        "http://localhost.evil.com",
+        "null",
+        "file:///etc/passwd",
+    ] {
+        let resp = client
+            .post(format!("{base}/mcp"))
+            .header("Origin", bad_origin)
+            .json(&ping)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403, "origin {bad_origin} must be rejected");
+    }
+
+    // 4. DNS-rebinding Host header -> 403 Forbidden, allowlisted Host -> 200
+    let bad_host = client
+        .post(format!("{base}/mcp"))
+        .header("Host", "evil.example.com:8080")
+        .json(&ping)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_host.status(), 403);
+
+    let allowed_host = client
+        .post(format!("{base}/mcp"))
+        .header("Host", "mcp.internal:8080")
+        .json(&ping)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(allowed_host.status(), 200);
+
+    // 5. Oversized HTTP body (> 2 MiB) -> 413 Payload Too Large
+    let huge = vec![b'x'; MAX_HTTP_BODY_BYTES + 128];
+    let too_large = client
+        .post(format!("{base}/mcp"))
+        .header("Content-Type", "application/json")
+        .body(huge)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(too_large.status(), 413);
+
+    server.abort();
+}

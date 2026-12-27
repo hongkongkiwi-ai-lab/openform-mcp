@@ -660,3 +660,121 @@ fn stdio_binary_smoke_test() {
     assert_eq!(tools["id"], 2);
     assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 19);
 }
+
+#[tokio::test]
+async fn all_tools_have_valid_mcp_annotations() {
+    let (ctx, _dir) = make_ctx();
+    let res = rpc(
+        &ctx,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+    )
+    .await;
+    let tools = res["result"]["tools"].as_array().expect("tools array");
+    assert_eq!(tools.len(), 19);
+
+    let destructive_tools = [
+        "delete_form",
+        "delete_question",
+        "delete_response",
+        "delete_file",
+    ];
+    let read_only_tools = [
+        "get_stats",
+        "list_forms",
+        "get_form",
+        "list_responses",
+        "get_response",
+        "get_form_summary",
+        "export_responses_csv",
+        "list_files",
+    ];
+
+    for tool in tools {
+        let name = tool["name"].as_str().expect("tool name");
+        let ann = tool["annotations"]
+            .as_object()
+            .unwrap_or_else(|| panic!("tool '{name}' missing annotations"));
+        let ro = ann["readOnlyHint"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("tool '{name}' missing readOnlyHint"));
+        let destructive = ann["destructiveHint"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("tool '{name}' missing destructiveHint"));
+        assert!(
+            ann["idempotentHint"].is_boolean(),
+            "tool '{name}' missing idempotentHint"
+        );
+        assert!(
+            ann["openWorldHint"].is_boolean(),
+            "tool '{name}' missing openWorldHint"
+        );
+
+        assert_eq!(
+            destructive,
+            destructive_tools.contains(&name),
+            "unexpected destructiveHint for '{name}'"
+        );
+        assert_eq!(
+            ro,
+            read_only_tools.contains(&name),
+            "unexpected readOnlyHint for '{name}'"
+        );
+    }
+}
+
+#[tokio::test]
+async fn serve_stdio_enforces_line_size_cap() {
+    use openform_mcp::mcp::{serve_stdio, MAX_STDIO_LINE_BYTES};
+    use tokio::io::AsyncWriteExt;
+
+    let (ctx, _dir) = make_ctx();
+    let (mut client_write, server_read) = tokio::io::duplex(MAX_STDIO_LINE_BYTES + 65_536);
+    let (server_write, client_read) = tokio::io::duplex(65_536);
+
+    let server_task =
+        tokio::spawn(async move { serve_stdio(&ctx, server_read, server_write).await });
+
+    // 1. Valid ping request succeeds
+    let ping = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "ping"
+    }))
+    .unwrap();
+    client_write
+        .write_all(format!("{ping}\n").as_bytes())
+        .await
+        .unwrap();
+
+    // 2. Oversized line (> 2 MiB) returns -32600 error and closes cleanly
+    let mut oversized = vec![b'a'; MAX_STDIO_LINE_BYTES + 128];
+    oversized.push(b'\n');
+    let _ = client_write.write_all(&oversized).await;
+    drop(client_write);
+
+    server_task.await.unwrap().unwrap();
+
+    let mut output = String::new();
+    tokio::io::AsyncReadExt::read_to_string(
+        &mut tokio::io::BufReader::new(client_read),
+        &mut output,
+    )
+    .await
+    .unwrap();
+    let lines: Vec<&str> = output.lines().collect();
+    assert_eq!(lines.len(), 2, "expected 2 responses, got: {output}");
+
+    let ok_resp: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(ok_resp["id"], 99);
+    assert_eq!(ok_resp["result"], json!({}));
+
+    let err_resp: Value = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(err_resp["error"]["code"], -32600);
+    assert!(
+        err_resp["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("too large"),
+        "unexpected error: {err_resp}"
+    );
+}

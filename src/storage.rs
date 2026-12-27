@@ -1,5 +1,5 @@
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
@@ -486,7 +486,7 @@ CREATE INDEX IF NOT EXISTS idx_responses_submitted_at ON responses(submitted_at 
 "#;
 
 pub struct SqliteDatabase {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
 }
 
 impl SqliteDatabase {
@@ -514,7 +514,7 @@ impl SqliteDatabase {
         conn.execute_batch(SQLITE_SCHEMA)
             .map_err(|e| format!("Failed to initialize SQLite schema: {e}"))?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
         })
     }
 }
@@ -552,44 +552,51 @@ fn sql_value_ref_to_json(val: ValueRef<'_>) -> Value {
 #[async_trait]
 impl Database for SqliteDatabase {
     async fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Map<String, Value>>, String> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| "SQLite connection mutex poisoned".to_string())?;
-        let mut stmt = conn
-            .prepare(sql)
-            .map_err(|e| format!("SQLite prepare failed: {e}"))?;
-        let col_names: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
+        let conn = Arc::clone(&self.conn);
+        let sql = sql.to_string();
         let sql_params: Vec<SqlValue> = params.iter().map(json_to_sql_value).collect();
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
+            let mut stmt = conn
+                .prepare(&sql)
+                .map_err(|e| format!("SQLite prepare failed: {e}"))?;
+            let col_names: Vec<String> =
+                stmt.column_names().into_iter().map(String::from).collect();
 
-        let rows_iter = stmt
-            .query_map(rusqlite::params_from_iter(sql_params.iter()), |row| {
-                let mut map = Map::with_capacity(col_names.len());
-                for (i, name) in col_names.iter().enumerate() {
-                    let v = row.get_ref(i)?;
-                    map.insert(name.clone(), sql_value_ref_to_json(v));
-                }
-                Ok(map)
-            })
-            .map_err(|e| format!("SQLite query failed: {e}"))?;
+            let rows_iter = stmt
+                .query_map(rusqlite::params_from_iter(sql_params.iter()), |row| {
+                    let mut map = Map::with_capacity(col_names.len());
+                    for (i, name) in col_names.iter().enumerate() {
+                        let v = row.get_ref(i)?;
+                        map.insert(name.clone(), sql_value_ref_to_json(v));
+                    }
+                    Ok(map)
+                })
+                .map_err(|e| format!("SQLite query failed: {e}"))?;
 
-        let mut out = Vec::new();
-        for row in rows_iter {
-            out.push(row.map_err(|e| format!("SQLite row decode failed: {e}"))?);
-        }
-        Ok(out)
+            let mut out = Vec::new();
+            for row in rows_iter {
+                out.push(row.map_err(|e| format!("SQLite row decode failed: {e}"))?);
+            }
+            Ok(out)
+        })
+        .await
+        .map_err(|e| format!("SQLite query task failed: {e}"))?
     }
 
     async fn execute(&self, sql: &str, params: &[Value]) -> Result<u64, String> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| "SQLite connection mutex poisoned".to_string())?;
+        let conn = Arc::clone(&self.conn);
+        let sql = sql.to_string();
         let sql_params: Vec<SqlValue> = params.iter().map(json_to_sql_value).collect();
-        let changed = conn
-            .execute(sql, rusqlite::params_from_iter(sql_params.iter()))
-            .map_err(|e| format!("SQLite execute failed: {e}"))?;
-        Ok(changed as u64)
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = conn
+                .execute(&sql, rusqlite::params_from_iter(sql_params.iter()))
+                .map_err(|e| format!("SQLite execute failed: {e}"))?;
+            Ok(changed as u64)
+        })
+        .await
+        .map_err(|e| format!("SQLite execute task failed: {e}"))?
     }
 }
 
@@ -610,19 +617,54 @@ impl LocalUploads {
                 root.display()
             )
         })?;
-        Ok(Self { root })
+        let canonical_root = std::fs::canonicalize(&root).map_err(|e| {
+            format!(
+                "Failed to canonicalize uploads directory '{}': {e}",
+                root.display()
+            )
+        })?;
+        Ok(Self {
+            root: canonical_root,
+        })
     }
 
-    fn safe_join(&self, key: &str) -> Result<PathBuf, String> {
+    pub fn safe_join(&self, key: &str) -> Result<PathBuf, String> {
+        if key.is_empty() {
+            return Err("Invalid object key '': empty path not allowed".to_string());
+        }
         let rel = Path::new(key);
         if rel.is_absolute() {
             return Err(format!(
                 "Invalid object key '{key}': absolute path not allowed"
             ));
         }
+        let mut cur = self.root.clone();
+        let canonical_root =
+            std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        let mut has_component = false;
         for comp in rel.components() {
             match comp {
-                Component::Normal(_) => {}
+                Component::Normal(seg) => {
+                    has_component = true;
+                    cur.push(seg);
+                    if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                        let resolved = std::fs::canonicalize(&cur).map_err(|_| {
+                            format!(
+                                "Invalid object key '{key}': symlink target could not be resolved"
+                            )
+                        })?;
+                        if !resolved.starts_with(&canonical_root) {
+                            return Err(format!(
+                                "Invalid object key '{key}': symlink target escapes uploads root"
+                            ));
+                        }
+                        if meta.file_type().is_symlink() && resolved == canonical_root {
+                            return Err(format!(
+                                "Invalid object key '{key}': symlink points to uploads root"
+                            ));
+                        }
+                    }
+                }
                 _ => {
                     return Err(format!(
                         "Invalid object key '{key}': path traversal not allowed"
@@ -630,7 +672,12 @@ impl LocalUploads {
                 }
             }
         }
-        Ok(self.root.join(rel))
+        if !has_component {
+            return Err(format!(
+                "Invalid object key '{key}': path traversal not allowed"
+            ));
+        }
+        Ok(cur)
     }
 
     fn collect_files(dir: &Path, root: &Path, out: &mut Vec<FileObject>) -> Result<(), String> {
@@ -647,12 +694,18 @@ impl LocalUploads {
         for entry in entries {
             let entry = entry.map_err(|e| format!("Failed to read directory entry: {e}"))?;
             let path = entry.path();
-            let meta = entry
-                .metadata()
-                .map_err(|e| format!("Failed to read metadata for '{}': {e}", path.display()))?;
-            if meta.is_dir() {
+            let ft = entry
+                .file_type()
+                .map_err(|e| format!("Failed to read file type for '{}': {e}", path.display()))?;
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
                 Self::collect_files(&path, root, out)?;
-            } else if meta.is_file() {
+            } else if ft.is_file() {
+                let meta = entry.metadata().map_err(|e| {
+                    format!("Failed to read metadata for '{}': {e}", path.display())
+                })?;
                 let rel = path
                     .strip_prefix(root)
                     .map_err(|e| format!("Failed to compute relative path: {e}"))?;
@@ -724,37 +777,50 @@ impl Uploads for LocalUploads {
         limit: usize,
         cursor: Option<&str>,
     ) -> Result<FileListResult, String> {
-        let mut all = Vec::new();
-        Self::collect_files(&self.root, &self.root, &mut all)?;
-        if let Some(p) = prefix.filter(|s| !s.is_empty()) {
-            all.retain(|o| o.key.starts_with(p));
-        }
-        all.sort_by(|a, b| a.key.cmp(&b.key));
-        if let Some(c) = cursor.filter(|s| !s.is_empty()) {
-            all.retain(|o| o.key.as_str() > c);
-        }
-        let max_items = limit.clamp(1, 1000);
-        let truncated = all.len() > max_items;
-        let objects: Vec<FileObject> = all.into_iter().take(max_items).collect();
-        let next_cursor = if truncated {
-            objects.last().map(|o| o.key.clone())
-        } else {
-            None
-        };
-        Ok(FileListResult {
-            objects,
-            truncated,
-            cursor: next_cursor,
+        let root = self.root.clone();
+        let prefix = prefix.filter(|s| !s.is_empty()).map(String::from);
+        let cursor = cursor.filter(|s| !s.is_empty()).map(String::from);
+        tokio::task::spawn_blocking(move || {
+            let mut all = Vec::new();
+            Self::collect_files(&root, &root, &mut all)?;
+            if let Some(ref p) = prefix {
+                all.retain(|o| o.key.starts_with(p.as_str()));
+            }
+            all.sort_by(|a, b| a.key.cmp(&b.key));
+            if let Some(ref c) = cursor {
+                all.retain(|o| o.key.as_str() > c.as_str());
+            }
+            let max_items = limit.clamp(1, 1000);
+            let truncated = all.len() > max_items;
+            let objects: Vec<FileObject> = all.into_iter().take(max_items).collect();
+            let next_cursor = if truncated {
+                objects.last().map(|o| o.key.clone())
+            } else {
+                None
+            };
+            Ok(FileListResult {
+                objects,
+                truncated,
+                cursor: next_cursor,
+            })
         })
+        .await
+        .map_err(|e| format!("Local uploads list task failed: {e}"))?
     }
 
     async fn delete(&self, key: &str) -> Result<(), String> {
-        let path = self.safe_join(key)?;
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("Failed to delete file '{key}': {e}")),
-        }
+        let uploads = self.clone();
+        let key = key.to_string();
+        tokio::task::spawn_blocking(move || {
+            let path = uploads.safe_join(&key)?;
+            match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("Failed to delete file '{key}': {e}")),
+            }
+        })
+        .await
+        .map_err(|e| format!("Local uploads delete task failed: {e}"))?
     }
 }
 
@@ -782,5 +848,61 @@ impl Uploads for NoopUploads {
 
     async fn delete(&self, _key: &str) -> Result<(), String> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn safe_join_blocks_traversal_and_absolute_paths() {
+        let dir = TempDir::new().unwrap();
+        let uploads = LocalUploads::new(dir.path().join("uploads")).unwrap();
+
+        assert!(uploads.safe_join("").is_err());
+        assert!(uploads.safe_join("/etc/passwd").is_err());
+        assert!(uploads.safe_join("../escape.txt").is_err());
+        assert!(uploads.safe_join("sub/../../escape.txt").is_err());
+        assert!(uploads.safe_join(".").is_err());
+
+        let ok = uploads.safe_join("form-1/file.txt").unwrap();
+        assert!(ok.starts_with(&uploads.root));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn safe_join_and_list_block_symlinks_escaping_root() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new().unwrap();
+        let uploads_root = dir.path().join("uploads");
+        let outside_dir = dir.path().join("outside");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        let secret_file = outside_dir.join("secret.txt");
+        std::fs::write(&secret_file, "top-secret").unwrap();
+
+        let uploads = LocalUploads::new(uploads_root.clone()).unwrap();
+        std::fs::write(uploads_root.join("legit.txt"), "ok").unwrap();
+        symlink(&secret_file, uploads_root.join("escape-file")).unwrap();
+        symlink(&outside_dir, uploads_root.join("escape-dir")).unwrap();
+
+        // Direct symlink to file outside root must be rejected
+        assert!(uploads.safe_join("escape-file").is_err());
+        // Symlinked directory traversal must be rejected
+        assert!(uploads.safe_join("escape-dir/secret.txt").is_err());
+        // Non-existent file through symlinked directory must also be rejected
+        assert!(uploads.safe_join("escape-dir/new.txt").is_err());
+
+        // Delete must refuse symlink escape and keep outside file intact
+        assert!(uploads.delete("escape-file").await.is_err());
+        assert!(uploads.delete("escape-dir/secret.txt").await.is_err());
+        assert!(secret_file.exists());
+
+        // List must skip symlinks and only return legit files
+        let listed = uploads.list(None, 100, None).await.unwrap();
+        assert_eq!(listed.objects.len(), 1);
+        assert_eq!(listed.objects[0].key, "legit.txt");
     }
 }

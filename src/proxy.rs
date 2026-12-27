@@ -1,5 +1,10 @@
+use std::time::Duration;
+
 use reqwest::Client;
 use url::Url;
+
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Precedence order for outbound proxy environment variables (matched case-insensitively).
 pub const PROXY_ENV_PRECEDENCE: &[&str] = &[
@@ -170,6 +175,8 @@ pub fn resolve_proxy_from_process_env(
 pub fn build_http_client_with_proxy(config: &ResolvedProxyConfig) -> Result<Client, String> {
     let mut builder = Client::builder()
         .user_agent(concat!("openform-mcp/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
+        .timeout(DEFAULT_REQUEST_TIMEOUT)
         .no_proxy();
 
     if let Some(proxy_url) = config
