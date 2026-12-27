@@ -1,19 +1,88 @@
+#[cfg(feature = "native")]
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(feature = "native")]
+use std::sync::Mutex;
+#[cfg(feature = "native")]
 use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
+#[cfg(feature = "native")]
 use chrono::{DateTime, Utc};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+#[cfg(feature = "native")]
 use reqwest::Client;
+#[cfg(feature = "native")]
 use rusqlite::types::{Value as SqlValue, ValueRef};
+#[cfg(feature = "native")]
 use rusqlite::Connection;
 use serde::Deserialize;
-use serde_json::{json, Map, Number, Value};
+#[cfg(feature = "native")]
+use serde_json::Number;
+use serde_json::{json, Map, Value};
+use url::Url;
 
 use crate::types::{FileListResult, FileObject};
 
 const CF_API_BASE: &str = "https://api.cloudflare.com/client/v4";
+
+/// Minimal HTTP response returned by [`HttpBackend`].
+#[derive(Debug, Clone)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+/// Platform-agnostic HTTP backend for Cloudflare D1/R2 REST API calls.
+#[async_trait]
+pub trait HttpBackend: Send + Sync {
+    async fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<String>,
+    ) -> Result<HttpResponse, String>;
+}
+
+#[cfg(feature = "native")]
+#[derive(Debug, Clone)]
+pub struct ReqwestBackend {
+    client: Client,
+}
+
+#[cfg(feature = "native")]
+impl ReqwestBackend {
+    pub fn new(client: Client) -> Self {
+        Self { client }
+    }
+}
+
+#[cfg(feature = "native")]
+#[async_trait]
+impl HttpBackend for ReqwestBackend {
+    async fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<String>,
+    ) -> Result<HttpResponse, String> {
+        let parsed_method = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|e| format!("Invalid HTTP method '{method}': {e}"))?;
+        let mut req = self.client.request(parsed_method, url);
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        if let Some(payload) = body {
+            req = req.body(payload);
+        }
+        let resp = req.send().await.map_err(|e| e.to_string())?;
+        let status = resp.status().as_u16();
+        let text = resp.text().await.map_err(|e| e.to_string())?;
+        Ok(HttpResponse { status, body: text })
+    }
+}
 
 /// RFC 3986 unreserved characters are not percent-encoded; everything else (including `/`) is.
 const PATH_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
@@ -27,6 +96,7 @@ pub fn encode_r2_object_key(key: &str) -> String {
     utf8_percent_encode(key, PATH_ENCODE_SET).to_string()
 }
 
+#[cfg(feature = "native")]
 pub fn build_http_client(upstream_proxy_url: Option<&str>) -> Result<Client, String> {
     let config = crate::proxy::ResolvedProxyConfig {
         proxy_url: upstream_proxy_url
@@ -70,9 +140,9 @@ pub trait Uploads: Send + Sync {
 // Cloudflare D1 REST API Backend
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct D1Database {
-    client: Client,
+    http: Arc<dyn HttpBackend>,
     api_base: String,
     account_id: String,
     database_id: String,
@@ -80,9 +150,24 @@ pub struct D1Database {
 }
 
 impl D1Database {
+    #[cfg(feature = "native")]
     pub fn new(client: Client, account_id: String, database_id: String, api_token: String) -> Self {
+        Self::with_backend(
+            Arc::new(ReqwestBackend::new(client)),
+            account_id,
+            database_id,
+            api_token,
+        )
+    }
+
+    pub fn with_backend(
+        http: Arc<dyn HttpBackend>,
+        account_id: String,
+        database_id: String,
+        api_token: String,
+    ) -> Self {
         Self {
-            client,
+            http,
             api_base: CF_API_BASE.to_string(),
             account_id,
             database_id,
@@ -100,29 +185,30 @@ impl D1Database {
             "{}/accounts/{}/d1/database/{}/query",
             self.api_base, self.account_id, self.database_id
         );
+        let auth = format!("Bearer {}", self.api_token);
+        let payload = json!({ "sql": sql, "params": params }).to_string();
         let resp = self
-            .client
-            .post(&url)
-            .bearer_auth(&self.api_token)
-            .json(&json!({ "sql": sql, "params": params }))
-            .send()
+            .http
+            .send(
+                "POST",
+                &url,
+                &[
+                    ("Authorization", auth.as_str()),
+                    ("Content-Type", "application/json"),
+                ],
+                Some(payload),
+            )
             .await
             .map_err(|e| format!("Cloudflare D1 request failed: {e}"))?;
 
-        let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| format!("Failed to read D1 response body: {e}"))?;
-
-        if !status.is_success() {
-            if let Err(parsed_err) = parse_d1_response(&body) {
-                return Err(format!("Cloudflare D1 HTTP {status}: {parsed_err}"));
+        if !(200..300).contains(&resp.status) {
+            if let Err(parsed_err) = parse_d1_response(&resp.body) {
+                return Err(format!("Cloudflare D1 HTTP {}: {parsed_err}", resp.status));
             }
-            return Err(format!("Cloudflare D1 HTTP {status}: {body}"));
+            return Err(format!("Cloudflare D1 HTTP {}: {}", resp.status, resp.body));
         }
 
-        parse_d1_response(&body)
+        parse_d1_response(&resp.body)
     }
 }
 
@@ -229,9 +315,9 @@ pub fn parse_d1_response(body: &str) -> Result<D1QueryOutcome, String> {
 // Cloudflare R2 REST API Backend
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct R2Uploads {
-    client: Client,
+    http: Arc<dyn HttpBackend>,
     api_base: String,
     account_id: String,
     bucket: String,
@@ -239,9 +325,24 @@ pub struct R2Uploads {
 }
 
 impl R2Uploads {
+    #[cfg(feature = "native")]
     pub fn new(client: Client, account_id: String, bucket: String, api_token: String) -> Self {
+        Self::with_backend(
+            Arc::new(ReqwestBackend::new(client)),
+            account_id,
+            bucket,
+            api_token,
+        )
+    }
+
+    pub fn with_backend(
+        http: Arc<dyn HttpBackend>,
+        account_id: String,
+        bucket: String,
+        api_token: String,
+    ) -> Self {
         Self {
-            client,
+            http,
             api_base: CF_API_BASE.to_string(),
             account_id,
             bucket,
@@ -263,41 +364,43 @@ impl Uploads for R2Uploads {
         limit: usize,
         cursor: Option<&str>,
     ) -> Result<FileListResult, String> {
-        let url = format!(
+        let base_url = format!(
             "{}/accounts/{}/r2/buckets/{}/objects",
             self.api_base, self.account_id, self.bucket
         );
-        let mut query: Vec<(&str, String)> = vec![("per_page", limit.clamp(1, 1000).to_string())];
-        if let Some(p) = prefix.filter(|s| !s.is_empty()) {
-            query.push(("prefix", p.to_string()));
-        }
-        if let Some(c) = cursor.filter(|s| !s.is_empty()) {
-            query.push(("cursor", c.to_string()));
+        let mut parsed_url =
+            Url::parse(&base_url).map_err(|e| format!("Invalid Cloudflare R2 URL: {e}"))?;
+        {
+            let mut pairs = parsed_url.query_pairs_mut();
+            pairs.append_pair("per_page", &limit.clamp(1, 1000).to_string());
+            if let Some(p) = prefix.filter(|s| !s.is_empty()) {
+                pairs.append_pair("prefix", p);
+            }
+            if let Some(c) = cursor.filter(|s| !s.is_empty()) {
+                pairs.append_pair("cursor", c);
+            }
         }
 
+        let auth = format!("Bearer {}", self.api_token);
         let resp = self
-            .client
-            .get(&url)
-            .bearer_auth(&self.api_token)
-            .query(&query)
-            .send()
+            .http
+            .send(
+                "GET",
+                parsed_url.as_str(),
+                &[("Authorization", auth.as_str())],
+                None,
+            )
             .await
             .map_err(|e| format!("Cloudflare R2 list request failed: {e}"))?;
 
-        let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| format!("Failed to read R2 response body: {e}"))?;
-
-        if !status.is_success() {
-            if let Err(parsed_err) = parse_r2_list_response(&body) {
-                return Err(format!("Cloudflare R2 HTTP {status}: {parsed_err}"));
+        if !(200..300).contains(&resp.status) {
+            if let Err(parsed_err) = parse_r2_list_response(&resp.body) {
+                return Err(format!("Cloudflare R2 HTTP {}: {parsed_err}", resp.status));
             }
-            return Err(format!("Cloudflare R2 HTTP {status}: {body}"));
+            return Err(format!("Cloudflare R2 HTTP {}: {}", resp.status, resp.body));
         }
 
-        parse_r2_list_response(&body)
+        parse_r2_list_response(&resp.body)
     }
 
     async fn delete(&self, key: &str) -> Result<(), String> {
@@ -306,28 +409,24 @@ impl Uploads for R2Uploads {
             "{}/accounts/{}/r2/buckets/{}/objects/{}",
             self.api_base, self.account_id, self.bucket, encoded
         );
+        let auth = format!("Bearer {}", self.api_token);
         let resp = self
-            .client
-            .delete(&url)
-            .bearer_auth(&self.api_token)
-            .send()
+            .http
+            .send("DELETE", &url, &[("Authorization", auth.as_str())], None)
             .await
             .map_err(|e| format!("Cloudflare R2 delete request failed: {e}"))?;
 
-        let status = resp.status();
-        if status == reqwest::StatusCode::NOT_FOUND {
+        if resp.status == 404 {
             return Ok(());
         }
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| format!("Failed to read R2 delete response body: {e}"))?;
-
-        if !status.is_success() {
-            return Err(format!("Cloudflare R2 delete HTTP {status}: {body}"));
+        if !(200..300).contains(&resp.status) {
+            return Err(format!(
+                "Cloudflare R2 delete HTTP {}: {}",
+                resp.status, resp.body
+            ));
         }
-        if !body.trim().is_empty() {
-            if let Ok(env) = serde_json::from_str::<R2DeleteEnvelope>(&body) {
+        if !resp.body.trim().is_empty() {
+            if let Ok(env) = serde_json::from_str::<R2DeleteEnvelope>(&resp.body) {
                 if !env.success {
                     return Err(format_cf_errors(&env.errors));
                 }
@@ -443,6 +542,7 @@ pub fn parse_r2_list_response(body: &str) -> Result<FileListResult, String> {
 // Local SQLite Backend (rusqlite bundled)
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "native")]
 const SQLITE_SCHEMA: &str = r#"
 PRAGMA foreign_keys = ON;
 
@@ -485,10 +585,12 @@ CREATE INDEX IF NOT EXISTS idx_responses_form_id ON responses(form_id);
 CREATE INDEX IF NOT EXISTS idx_responses_submitted_at ON responses(submitted_at DESC);
 "#;
 
+#[cfg(feature = "native")]
 pub struct SqliteDatabase {
     conn: Arc<Mutex<Connection>>,
 }
 
+#[cfg(feature = "native")]
 impl SqliteDatabase {
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -519,6 +621,7 @@ impl SqliteDatabase {
     }
 }
 
+#[cfg(feature = "native")]
 fn json_to_sql_value(val: &Value) -> SqlValue {
     match val {
         Value::Null => SqlValue::Null,
@@ -537,6 +640,7 @@ fn json_to_sql_value(val: &Value) -> SqlValue {
     }
 }
 
+#[cfg(feature = "native")]
 fn sql_value_ref_to_json(val: ValueRef<'_>) -> Value {
     match val {
         ValueRef::Null => Value::Null,
@@ -549,6 +653,7 @@ fn sql_value_ref_to_json(val: ValueRef<'_>) -> Value {
     }
 }
 
+#[cfg(feature = "native")]
 #[async_trait]
 impl Database for SqliteDatabase {
     async fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Map<String, Value>>, String> {
@@ -604,11 +709,13 @@ impl Database for SqliteDatabase {
 // Local Filesystem Uploads Backend
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "native")]
 #[derive(Debug, Clone)]
 pub struct LocalUploads {
     root: PathBuf,
 }
 
+#[cfg(feature = "native")]
 impl LocalUploads {
     pub fn new(root: PathBuf) -> Result<Self, String> {
         std::fs::create_dir_all(&root).map_err(|e| {
@@ -749,6 +856,7 @@ impl LocalUploads {
     }
 }
 
+#[cfg(feature = "native")]
 fn guess_content_type(key: &str) -> Option<&'static str> {
     let ext = Path::new(key)
         .extension()
@@ -769,6 +877,7 @@ fn guess_content_type(key: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(feature = "native")]
 #[async_trait]
 impl Uploads for LocalUploads {
     async fn list(
