@@ -1,8 +1,14 @@
-# openform-mcp
+![Forms  /  MCP · Form responses](.github/readme.svg)
 
-Pure Rust MCP (Model Context Protocol) server for [OpenForm](https://forms.coachmax.training).
+# OpenForm MCP
 
-Supports stdio JSON-RPC 2.0, Streamable HTTP (`/mcp` + `/health`), and direct CLI tool invocation (`tools`, `call`). Supports MCP protocol versions `2025-06-18`, `2025-03-26`, and `2024-11-05`.
+**Build a form, review submissions and export responses from OpenForm using an MCP client or the command line.**
+
+[Storage](#backends) · [Build](#build) · [Transports](#hosting-modes) · [Tools](#tools-19)
+
+For a response report, select a form with `list_forms`, check its totals with `get_form_summary` and request `export_responses_csv` only if you need the individual records.
+
+The [OpenForm](https://forms.coachmax.training) server runs in Rust. Choose stdio, Streamable HTTP (`/mcp` and `/health`) or direct CLI calls (`tools` and `call`). It supports MCP protocol versions `2025-06-18`, `2025-03-26`, and `2024-11-05`.
 
 ## Backends
 
