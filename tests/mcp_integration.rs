@@ -21,12 +21,7 @@ fn make_ctx() -> (AppContext, TempDir) {
     let uploads_path = dir.path().join("uploads");
     let db = Arc::new(SqliteDatabase::open(&db_path).expect("open sqlite"));
     let uploads = Arc::new(LocalUploads::new(uploads_path).expect("local uploads"));
-    let ctx = AppContext::new(
-        db,
-        uploads,
-        Some("https://forms.coachmax.training"),
-        None,
-    );
+    let ctx = AppContext::new(db, uploads, Some("https://forms.coachmax.training"), None);
     (ctx, dir)
 }
 
@@ -49,7 +44,10 @@ async fn call_tool_ok(ctx: &AppContext, id: i64, name: &str, args: Value) -> Val
         }),
     )
     .await;
-    assert_eq!(resp["result"]["isError"], false, "tool {name} failed: {resp}");
+    assert_eq!(
+        resp["result"]["isError"], false,
+        "tool {name} failed: {resp}"
+    );
     let text = resp["result"]["content"][0]["text"]
         .as_str()
         .expect("text content");
@@ -67,7 +65,10 @@ async fn call_tool_err(ctx: &AppContext, id: i64, name: &str, args: Value) -> St
         }),
     )
     .await;
-    assert_eq!(resp["result"]["isError"], true, "expected error for {name}: {resp}");
+    assert_eq!(
+        resp["result"]["isError"], true,
+        "expected error for {name}: {resp}"
+    );
     resp["result"]["content"][0]["text"]
         .as_str()
         .expect("error text")
@@ -120,8 +121,14 @@ async fn jsonrpc_protocol_and_error_handling() {
     assert_eq!(ping["result"], json!({}));
 
     // Tools list has all 19 tools
-    let tools_res = rpc(&ctx, json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" })).await;
-    let tools = tools_res["result"]["tools"].as_array().expect("tools array");
+    let tools_res = rpc(
+        &ctx,
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" }),
+    )
+    .await;
+    let tools = tools_res["result"]["tools"]
+        .as_array()
+        .expect("tools array");
     assert_eq!(tools.len(), 19);
 
     // Resources list & templates list
@@ -138,26 +145,28 @@ async fn jsonrpc_protocol_and_error_handling() {
     )
     .await;
     assert_eq!(
-        tpl_list["result"]["resourceTemplates"].as_array().unwrap().len(),
+        tpl_list["result"]["resourceTemplates"]
+            .as_array()
+            .unwrap()
+            .len(),
         3
     );
 
     // Parse error
-    let parse_err: Value = serde_json::from_str(
-        &handle_json_rpc(&ctx, "{bad json").await.unwrap(),
-    )
-    .unwrap();
+    let parse_err: Value =
+        serde_json::from_str(&handle_json_rpc(&ctx, "{bad json").await.unwrap()).unwrap();
     assert_eq!(parse_err["error"]["code"], -32700);
 
     // Invalid request
-    let inv_req: Value = serde_json::from_str(
-        &handle_json_rpc(&ctx, "42").await.unwrap(),
-    )
-    .unwrap();
+    let inv_req: Value = serde_json::from_str(&handle_json_rpc(&ctx, "42").await.unwrap()).unwrap();
     assert_eq!(inv_req["error"]["code"], -32600);
 
     // Unknown method
-    let unknown = rpc(&ctx, json!({ "jsonrpc": "2.0", "id": 7, "method": "foo/bar" })).await;
+    let unknown = rpc(
+        &ctx,
+        json!({ "jsonrpc": "2.0", "id": 7, "method": "foo/bar" }),
+    )
+    .await;
     assert_eq!(unknown["error"]["code"], -32601);
 
     // Missing params.uri on resources/read
@@ -462,10 +471,14 @@ fn helpers_validation_slugify_csv_and_summary() {
     let err = validate_question(&json!({ "type": "dropdown", "title": "Pick" }), None).unwrap_err();
     assert!(err.contains("requires an options array"));
 
-    let err_type = validate_question(&json!({ "type": "bogus", "title": "X" }), Some(0)).unwrap_err();
+    let err_type =
+        validate_question(&json!({ "type": "bogus", "title": "X" }), Some(0)).unwrap_err();
     assert!(err_type.contains("Invalid question type"));
 
-    assert_eq!(escape_csv_cell(Some(&json!("a, \"b\"\nc"))), "\"a, \"\"b\"\"\nc\"");
+    assert_eq!(
+        escape_csv_cell(Some(&json!("a, \"b\"\nc"))),
+        "\"a, \"\"b\"\"\nc\""
+    );
     assert_eq!(escape_csv_cell(Some(&json!(["x", "y"]))), "x; y");
 
     let form = Form {
@@ -633,7 +646,11 @@ fn stdio_binary_smoke_test() {
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 2, "expected 2 JSON-RPC responses, got: {stdout}");
+    assert_eq!(
+        lines.len(),
+        2,
+        "expected 2 JSON-RPC responses, got: {stdout}"
+    );
 
     let init: Value = serde_json::from_str(lines[0]).unwrap();
     assert_eq!(init["id"], 1);
@@ -642,4 +659,122 @@ fn stdio_binary_smoke_test() {
     let tools: Value = serde_json::from_str(lines[1]).unwrap();
     assert_eq!(tools["id"], 2);
     assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 19);
+}
+
+#[tokio::test]
+async fn all_tools_have_valid_mcp_annotations() {
+    let (ctx, _dir) = make_ctx();
+    let res = rpc(
+        &ctx,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+    )
+    .await;
+    let tools = res["result"]["tools"].as_array().expect("tools array");
+    assert_eq!(tools.len(), 19);
+
+    let destructive_tools = [
+        "delete_form",
+        "delete_question",
+        "delete_response",
+        "delete_file",
+    ];
+    let read_only_tools = [
+        "get_stats",
+        "list_forms",
+        "get_form",
+        "list_responses",
+        "get_response",
+        "get_form_summary",
+        "export_responses_csv",
+        "list_files",
+    ];
+
+    for tool in tools {
+        let name = tool["name"].as_str().expect("tool name");
+        let ann = tool["annotations"]
+            .as_object()
+            .unwrap_or_else(|| panic!("tool '{name}' missing annotations"));
+        let ro = ann["readOnlyHint"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("tool '{name}' missing readOnlyHint"));
+        let destructive = ann["destructiveHint"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("tool '{name}' missing destructiveHint"));
+        assert!(
+            ann["idempotentHint"].is_boolean(),
+            "tool '{name}' missing idempotentHint"
+        );
+        assert!(
+            ann["openWorldHint"].is_boolean(),
+            "tool '{name}' missing openWorldHint"
+        );
+
+        assert_eq!(
+            destructive,
+            destructive_tools.contains(&name),
+            "unexpected destructiveHint for '{name}'"
+        );
+        assert_eq!(
+            ro,
+            read_only_tools.contains(&name),
+            "unexpected readOnlyHint for '{name}'"
+        );
+    }
+}
+
+#[tokio::test]
+async fn serve_stdio_enforces_line_size_cap() {
+    use openform_mcp::mcp::{serve_stdio, MAX_STDIO_LINE_BYTES};
+    use tokio::io::AsyncWriteExt;
+
+    let (ctx, _dir) = make_ctx();
+    let (mut client_write, server_read) = tokio::io::duplex(MAX_STDIO_LINE_BYTES + 65_536);
+    let (server_write, client_read) = tokio::io::duplex(65_536);
+
+    let server_task =
+        tokio::spawn(async move { serve_stdio(&ctx, server_read, server_write).await });
+
+    // 1. Valid ping request succeeds
+    let ping = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "ping"
+    }))
+    .unwrap();
+    client_write
+        .write_all(format!("{ping}\n").as_bytes())
+        .await
+        .unwrap();
+
+    // 2. Oversized line (> 2 MiB) returns -32600 error and closes cleanly
+    let mut oversized = vec![b'a'; MAX_STDIO_LINE_BYTES + 128];
+    oversized.push(b'\n');
+    let _ = client_write.write_all(&oversized).await;
+    drop(client_write);
+
+    server_task.await.unwrap().unwrap();
+
+    let mut output = String::new();
+    tokio::io::AsyncReadExt::read_to_string(
+        &mut tokio::io::BufReader::new(client_read),
+        &mut output,
+    )
+    .await
+    .unwrap();
+    let lines: Vec<&str> = output.lines().collect();
+    assert_eq!(lines.len(), 2, "expected 2 responses, got: {output}");
+
+    let ok_resp: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(ok_resp["id"], 99);
+    assert_eq!(ok_resp["result"], json!({}));
+
+    let err_resp: Value = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(err_resp["error"]["code"], -32600);
+    assert!(
+        err_resp["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("too large"),
+        "unexpected error: {err_resp}"
+    );
 }

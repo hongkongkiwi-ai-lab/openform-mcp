@@ -3,12 +3,12 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
-use tokio::io::{self, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io;
 
 use openform_mcp::db::DEFAULT_OPENFORM_URL;
 use openform_mcp::http::serve_http;
 use openform_mcp::mcp::{
-    handle_json_rpc, tool_definitions, AppContext, SERVER_NAME, SERVER_VERSION,
+    handle_json_rpc, serve_stdio, tool_definitions, AppContext, SERVER_NAME, SERVER_VERSION,
 };
 use openform_mcp::proxy::{build_http_client_with_proxy, resolve_proxy_from_process_env};
 use openform_mcp::storage::{
@@ -67,6 +67,15 @@ struct Cli {
     /// Optional API key for Streamable HTTP mode (Bearer token or X-API-Key header)
     #[arg(long, env = "MCP_API_KEY", global = true)]
     api_key: Option<String>,
+
+    /// Explicitly allow binding Streamable HTTP on a non-loopback address without an API key
+    #[arg(
+        long,
+        env = "MCP_ALLOW_UNAUTHENTICATED",
+        default_value_t = false,
+        global = true
+    )]
+    allow_unauthenticated: bool,
 
     /// Outbound HTTP/HTTPS/SOCKS proxy URL (overrides MCP_PROXY, HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, SOCKS_PROXY, UPSTREAM_PROXY_URL)
     #[arg(long, alias = "upstream-proxy-url", value_name = "URL", global = true)]
@@ -193,35 +202,14 @@ async fn run_stdio(ctx: &AppContext) {
         ctx.openform_url
     );
 
-    let stdin = io::stdin();
-    let mut reader = BufReader::new(stdin).lines();
-    let mut stdout = io::stdout();
-
-    while let Ok(Some(line)) = reader.next_line().await {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(response) = handle_json_rpc(ctx, trimmed).await {
-            if let Err(e) = stdout.write_all(response.as_bytes()).await {
-                eprintln!("{SERVER_NAME}: stdout write error: {e}");
-                break;
-            }
-            if let Err(e) = stdout.write_all(b"\n").await {
-                eprintln!("{SERVER_NAME}: stdout newline error: {e}");
-                break;
-            }
-            if let Err(e) = stdout.flush().await {
-                eprintln!("{SERVER_NAME}: stdout flush error: {e}");
-                break;
-            }
-        }
+    if let Err(e) = serve_stdio(ctx, io::stdin(), io::stdout()).await {
+        eprintln!("{SERVER_NAME}: {e}");
     }
 }
 
 async fn run_cli_call(ctx: &AppContext, tool: &str, raw_args: &str) -> Result<(), String> {
-    let parsed_args: Value = serde_json::from_str(raw_args)
-        .map_err(|e| format!("Invalid --args JSON: {e}"))?;
+    let parsed_args: Value =
+        serde_json::from_str(raw_args).map_err(|e| format!("Invalid --args JSON: {e}"))?;
     if !parsed_args.is_object() {
         return Err("--args must be a JSON object".to_string());
     }
@@ -237,8 +225,8 @@ async fn run_cli_call(ctx: &AppContext, tool: &str, raw_args: &str) -> Result<()
     let resp_str = handle_json_rpc(ctx, &req.to_string())
         .await
         .ok_or_else(|| "No response returned from tool invocation".to_string())?;
-    let resp: Value = serde_json::from_str(&resp_str)
-        .map_err(|e| format!("Invalid JSON-RPC response: {e}"))?;
+    let resp: Value =
+        serde_json::from_str(&resp_str).map_err(|e| format!("Invalid JSON-RPC response: {e}"))?;
 
     if let Some(err) = resp.get("error") {
         return Err(err.to_string());
@@ -269,8 +257,8 @@ async fn main() {
         for warning in &proxy_config.warnings {
             eprintln!("{warning}");
         }
-        let pretty = serde_json::to_string_pretty(&tool_definitions())
-            .expect("serialize tool definitions");
+        let pretty =
+            serde_json::to_string_pretty(&tool_definitions()).expect("serialize tool definitions");
         println!("{pretty}");
         return;
     }
@@ -286,7 +274,15 @@ async fn main() {
     match cli.command {
         Some(Command::Stdio) => run_stdio(&ctx).await,
         Some(Command::Http) => {
-            if let Err(err) = serve_http(ctx, &cli.host, cli.port, non_empty(&cli.api_key)).await {
+            if let Err(err) = serve_http(
+                ctx,
+                &cli.host,
+                cli.port,
+                non_empty(&cli.api_key),
+                cli.allow_unauthenticated,
+            )
+            .await
+            {
                 eprintln!("{SERVER_NAME} v{SERVER_VERSION}: {err}");
                 std::process::exit(1);
             }
@@ -301,8 +297,14 @@ async fn main() {
         None => match cli.transport {
             Transport::Stdio => run_stdio(&ctx).await,
             Transport::Http => {
-                if let Err(err) =
-                    serve_http(ctx, &cli.host, cli.port, non_empty(&cli.api_key)).await
+                if let Err(err) = serve_http(
+                    ctx,
+                    &cli.host,
+                    cli.port,
+                    non_empty(&cli.api_key),
+                    cli.allow_unauthenticated,
+                )
+                .await
                 {
                     eprintln!("{SERVER_NAME} v{SERVER_VERSION}: {err}");
                     std::process::exit(1);

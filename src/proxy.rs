@@ -1,5 +1,10 @@
+use std::time::Duration;
+
 use reqwest::Client;
 use url::Url;
+
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Precedence order for outbound proxy environment variables (matched case-insensitively).
 pub const PROXY_ENV_PRECEDENCE: &[&str] = &[
@@ -45,11 +50,19 @@ pub fn redact_proxy_url(raw: &str) -> String {
     // Fallback for schemeless or partially malformed URLs containing userinfo before `@`.
     if let Some((prefix, rest)) = trimmed.split_once("://") {
         if let Some((userinfo, host_part)) = rest.rsplit_once('@') {
-            let redacted_userinfo = if userinfo.contains(':') { "***:***" } else { "***" };
+            let redacted_userinfo = if userinfo.contains(':') {
+                "***:***"
+            } else {
+                "***"
+            };
             return format!("{prefix}://{redacted_userinfo}@{host_part}");
         }
     } else if let Some((userinfo, host_part)) = trimmed.rsplit_once('@') {
-        let redacted_userinfo = if userinfo.contains(':') { "***:***" } else { "***" };
+        let redacted_userinfo = if userinfo.contains(':') {
+            "***:***"
+        } else {
+            "***"
+        };
         return format!("{redacted_userinfo}@{host_part}");
     }
 
@@ -162,13 +175,24 @@ pub fn resolve_proxy_from_process_env(
 pub fn build_http_client_with_proxy(config: &ResolvedProxyConfig) -> Result<Client, String> {
     let mut builder = Client::builder()
         .user_agent(concat!("openform-mcp/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
+        .timeout(DEFAULT_REQUEST_TIMEOUT)
         .no_proxy();
 
-    if let Some(proxy_url) = config.proxy_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let mut proxy = reqwest::Proxy::all(proxy_url).map_err(|e| {
-            format!("Invalid proxy URL '{}': {e}", redact_proxy_url(proxy_url))
-        })?;
-        if let Some(no_proxy) = config.no_proxy.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(proxy_url) = config
+        .proxy_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut proxy = reqwest::Proxy::all(proxy_url)
+            .map_err(|e| format!("Invalid proxy URL '{}': {e}", redact_proxy_url(proxy_url)))?;
+        if let Some(no_proxy) = config
+            .no_proxy
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             proxy = proxy.no_proxy(reqwest::NoProxy::from_string(no_proxy));
         }
         builder = builder.proxy(proxy);
