@@ -20,7 +20,14 @@ pub const PROXY_ENV_PRECEDENCE: &[&str] = &[
 pub struct ResolvedProxyConfig {
     pub proxy_url: Option<String>,
     pub no_proxy: Option<String>,
+    pub insecure_tls: bool,
     pub warnings: Vec<String>,
+}
+
+/// Returns `true` if `val` is a sentinel requesting a direct connection
+/// (`"direct"` or `"none"`, case-insensitive), bypassing all proxy env vars.
+pub fn is_direct_proxy(val: &str) -> bool {
+    matches!(val.trim().to_ascii_lowercase().as_str(), "direct" | "none")
 }
 
 /// Redacts embedded username/password credentials from a proxy URL for safe logging.
@@ -117,6 +124,12 @@ where
         }
     }
 
+    let insecure_tls = env_entries
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("MCP_PROXY_INSECURE"))
+        .map(|(_, v)| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+
     let mut warnings = Vec::new();
 
     let proxy_url = if let Some(cli_val) = non_empty(cli_proxy) {
@@ -132,9 +145,19 @@ where
                 env_summary
             ));
         }
-        Some(cli_val)
+        if is_direct_proxy(&cli_val) {
+            None
+        } else {
+            Some(cli_val)
+        }
     } else {
-        matched_proxy_envs.first().map(|(_, v)| v.clone())
+        matched_proxy_envs.first().and_then(|(_, v)| {
+            if is_direct_proxy(v) {
+                None
+            } else {
+                Some(v.clone())
+            }
+        })
     };
 
     let no_proxy = if let Some(cli_val) = non_empty(cli_no_proxy) {
@@ -156,6 +179,7 @@ where
     ResolvedProxyConfig {
         proxy_url,
         no_proxy,
+        insecure_tls,
         warnings,
     }
 }
@@ -183,7 +207,7 @@ pub fn build_http_client_with_proxy(config: &ResolvedProxyConfig) -> Result<Clie
         .proxy_url
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && !is_direct_proxy(s))
     {
         let mut proxy = reqwest::Proxy::all(proxy_url)
             .map_err(|e| format!("Invalid proxy URL '{}': {e}", redact_proxy_url(proxy_url)))?;
@@ -196,6 +220,13 @@ pub fn build_http_client_with_proxy(config: &ResolvedProxyConfig) -> Result<Clie
             proxy = proxy.no_proxy(reqwest::NoProxy::from_string(no_proxy));
         }
         builder = builder.proxy(proxy);
+    }
+
+    if config.insecure_tls {
+        eprintln!(
+            "openform-mcp WARNING: MCP_PROXY_INSECURE is enabled - TLS certificate verification is disabled."
+        );
+        builder = builder.danger_accept_invalid_certs(true);
     }
 
     builder
