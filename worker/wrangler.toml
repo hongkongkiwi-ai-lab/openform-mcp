@@ -1,0 +1,19 @@
+name = "openform-mcp"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+OPENFORM_URL = "https://forms.coachmax.training"
+# Optional owner user ID used when creating forms if no users exist yet:
+# DEFAULT_USER_ID = ""
+# Optional bearer token for /mcp authentication (prefer `npx wrangler secret put MCP_TOKEN` in production):
+# MCP_TOKEN = ""
+
+[[d1_databases]]
+binding = "DB"
+database_name = "openform-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "openform-uploads"

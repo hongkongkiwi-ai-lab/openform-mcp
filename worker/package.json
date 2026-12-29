@@ -1,0 +1,13 @@
+{
+  "name": "openform-mcp-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker implementing Streamable HTTP JSON-RPC 2.0 MCP for OpenForm backed by D1 and R2",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test index.test.mjs",
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev"
+  }
+}
