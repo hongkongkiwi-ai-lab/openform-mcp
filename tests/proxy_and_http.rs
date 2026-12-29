@@ -9,7 +9,8 @@ use tokio::net::TcpListener;
 use openform_mcp::http::build_router;
 use openform_mcp::mcp::AppContext;
 use openform_mcp::proxy::{
-    build_http_client_with_proxy, redact_proxy_url, resolve_proxy_config, ResolvedProxyConfig,
+    build_http_client_with_proxy, is_direct_proxy, redact_proxy_url, resolve_proxy_config,
+    ResolvedProxyConfig,
 };
 use openform_mcp::storage::{LocalUploads, SqliteDatabase};
 
@@ -158,6 +159,78 @@ fn socks_proxy_and_case_insensitive_env_precedence() {
     assert!(precedence.warnings.is_empty());
 }
 
+#[test]
+fn is_direct_proxy_matches_direct_and_none_case_insensitively() {
+    for val in ["direct", "DIRECT", " Direct ", "none", "NONE", " None "] {
+        assert!(is_direct_proxy(val), "expected direct for {val:?}");
+    }
+    for val in [
+        "",
+        "   ",
+        "http://127.0.0.1:8080",
+        "socks5://127.0.0.1:1080",
+    ] {
+        assert!(!is_direct_proxy(val), "expected non-direct for {val:?}");
+    }
+}
+
+#[test]
+fn direct_and_none_bypass_env_proxies_via_cli_and_mcp_proxy() {
+    for sentinel in ["direct", "DIRECT", "none", "None"] {
+        // CLI --proxy bypasses HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / SOCKS_PROXY
+        let cli_resolved = resolve_proxy_config(
+            Some(sentinel),
+            None,
+            vec![
+                ("HTTP_PROXY", "http://127.0.0.1:8080"),
+                ("HTTPS_PROXY", "http://127.0.0.1:8081"),
+                ("ALL_PROXY", "http://127.0.0.1:8082"),
+                ("SOCKS_PROXY", "socks5://127.0.0.1:1080"),
+            ],
+        );
+        assert_eq!(cli_resolved.proxy_url, None);
+        assert!(build_http_client_with_proxy(&cli_resolved).is_ok());
+
+        // MCP_PROXY bypasses HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / SOCKS_PROXY
+        let env_resolved = resolve_proxy_config(
+            None,
+            None,
+            vec![
+                ("MCP_PROXY", sentinel),
+                ("HTTP_PROXY", "http://127.0.0.1:8080"),
+                ("HTTPS_PROXY", "http://127.0.0.1:8081"),
+                ("ALL_PROXY", "http://127.0.0.1:8082"),
+                ("SOCKS_PROXY", "socks5://127.0.0.1:1080"),
+            ],
+        );
+        assert_eq!(env_resolved.proxy_url, None);
+        assert!(build_http_client_with_proxy(&env_resolved).is_ok());
+    }
+}
+
+#[test]
+fn mcp_proxy_insecure_enables_insecure_tls() {
+    for truthy in ["1", "true", "TRUE", "yes", "Yes"] {
+        let resolved = resolve_proxy_config(None, None, vec![("MCP_PROXY_INSECURE", truthy)]);
+        assert!(
+            resolved.insecure_tls,
+            "expected insecure_tls for MCP_PROXY_INSECURE={truthy}"
+        );
+        assert!(build_http_client_with_proxy(&resolved).is_ok());
+    }
+
+    for falsy in ["0", "false", "no", ""] {
+        let resolved = resolve_proxy_config(None, None, vec![("MCP_PROXY_INSECURE", falsy)]);
+        assert!(
+            !resolved.insecure_tls,
+            "expected insecure_tls=false for MCP_PROXY_INSECURE={falsy}"
+        );
+    }
+
+    let unset = resolve_proxy_config(None, None, Vec::<(&str, &str)>::new());
+    assert!(!unset.insecure_tls);
+}
+
 #[tokio::test]
 async fn local_http_proxy_routing_and_no_proxy_bypass() {
     // Spin up a mock HTTP proxy server that returns "via-proxy" for any proxied HTTP request.
@@ -186,6 +259,7 @@ async fn local_http_proxy_routing_and_no_proxy_bypass() {
     let cfg = ResolvedProxyConfig {
         proxy_url: Some(format!("http://{proxy_addr}")),
         no_proxy: None,
+        insecure_tls: false,
         warnings: Vec::new(),
     };
     let client = build_http_client_with_proxy(&cfg).expect("build proxied client");
@@ -224,6 +298,7 @@ async fn local_http_proxy_routing_and_no_proxy_bypass() {
     let bypass_cfg = ResolvedProxyConfig {
         proxy_url: Some("http://127.0.0.1:1".to_string()),
         no_proxy: Some("127.0.0.1,localhost".to_string()),
+        insecure_tls: false,
         warnings: Vec::new(),
     };
     let bypass_client = build_http_client_with_proxy(&bypass_cfg).expect("build bypass client");

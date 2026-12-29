@@ -101,9 +101,10 @@ pub fn build_http_client(upstream_proxy_url: Option<&str>) -> Result<Client, Str
     let config = crate::proxy::ResolvedProxyConfig {
         proxy_url: upstream_proxy_url
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && !crate::proxy::is_direct_proxy(s))
             .map(String::from),
         no_proxy: None,
+        insecure_tls: false,
         warnings: Vec::new(),
     };
     crate::proxy::build_http_client_with_proxy(&config)
